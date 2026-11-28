@@ -272,6 +272,18 @@ def audit(text: str, dockerignore_present: bool | None = None) -> list[Finding]:
                 "image actually needs this removed (dev-speed.md, Phase 2).",
             ))
 
+        # VOLUME: an anonymous volume for every container that doesn't mount there
+        if re.match(r"VOLUME\b", stripped, re.IGNORECASE):
+            findings.append(Finding(
+                lineno, "WARN", "volume-instruction",
+                "VOLUME makes Docker create a new anonymous volume for every "
+                "container that doesn't mount something at that path, and "
+                "`docker compose down` leaves each one behind -- the disk grows "
+                "with every down/up cycle. Declare a named volume in compose "
+                "instead (scaffolding-from-zero.md, 'Dependency directories "
+                "in dev').",
+            ))
+
         # git clone --depth 1 ... && ... checkout <sha> (fragile pin)
         if re.search(r"git\s+clone\s+(?:--depth\s+1|--depth=1)", block) and re.search(
             r"git\s+checkout\s+[0-9a-fA-F]{7,40}\b", block

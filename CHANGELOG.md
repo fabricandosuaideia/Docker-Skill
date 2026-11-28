@@ -11,6 +11,32 @@ Versions 1.0.0 to 1.2.0 were tagged after the fact, on the commit that declared 
 
 ---
 
+## 1.4.0 — 2026-11-28
+
+Dev stacks stop filling the disk with orphaned volumes, and stop running stale dependencies.
+
+### Added
+- `scaffolding-from-zero.md`, "Dependency directories in dev": why an anonymous `node_modules`
+  volume leaks one volume per `down` + `up` (measured), and the per-ecosystem fix. Node and PHP
+  get a named volume plus a guard. Python, Ruby and Elixir move the install outside the bind mount
+  and need no volume. Go, Rust, JVM, .NET and Deno need nothing. Also covers the other sources of
+  orphans (an image `VOLUME`, `run` without `--rm`, `up -V`) and `rm -fsv` vs `down -v`.
+- `scripts/deps-guard.sh`: a dev-stage `ENTRYPOINT` template that reinstalls when the lockfile,
+  install command or toolchain changes. With `DEPS_WATCH`, it also catches a change while the
+  container runs. Uses `flock` when two services share one volume.
+- `scripts/audit_compose.py`: read-only audit of the rendered Compose project (`anon-volume`,
+  `image-volume-uncovered`, `deps-shadowed`, `deps-volume-unguarded`, `venv-in-bind-mount`,
+  `watch-overlap`).
+- `audit_dockerfile.py`: new `volume-instruction` check.
+- `tools/test-volumes.sh` (maintainer tool): runs all of the above against real containers in a
+  throwaway Docker-in-Docker on tmpfs.
+
+### Changed
+- `SKILL.md` and `scaffolding-from-zero.md` no longer present an anonymous volume as an
+  acceptable fix for `node_modules` shadowing.
+- Installers: `--version` / `-Version` now installs a pinned release with the file list from that
+  tag's own installer, so tags older than the newest script list (1.2.x, 1.3.0) still install.
+
 ## 1.3.0 — 2026-10-28
 
 Install a specific release instead of whatever `main` is today.

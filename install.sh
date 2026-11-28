@@ -42,7 +42,7 @@ VERSION_REQ="${DOCKER_SKILL_VERSION:-}"
 # The skill is these files and nothing else. Used to validate a download (or
 # a local clone) before anything on disk is touched.
 REQUIRED_FILES=(dev-speed.md production-hardening.md scaffolding-from-zero.md)
-REQUIRED_SCRIPTS=(audit_dockerfile.py cache_report.py)
+REQUIRED_SCRIPTS=(audit_compose.py audit_dockerfile.py cache_report.py deps-guard.sh)
 
 print_status()  { echo "-> $1"; }
 print_success() { echo "OK $1"; }
@@ -255,6 +255,15 @@ fi
 # install a skill whose own navigation table links to missing files --
 # silent capability loss.
 [ -n "$SRC_DIR" ] && [ -f "$SRC_DIR/SKILL.md" ] || { print_error "Source has no SKILL.md -- aborting."; exit 1; }
+# A pinned release is installed with *its own* file list, read from the
+# install.sh inside that tag. The lists above describe this checkout; an older
+# tag predates newer files and would otherwise be refused for lacking them.
+if [ -n "$VERSION_REQ" ] && [ -f "$SRC_DIR/install.sh" ]; then
+  tag_files=$(sed -n 's/^REQUIRED_FILES=(\(.*\))$/\1/p' "$SRC_DIR/install.sh")
+  tag_scripts=$(sed -n 's/^REQUIRED_SCRIPTS=(\(.*\))$/\1/p' "$SRC_DIR/install.sh")
+  [ -z "$tag_files" ] || read -r -a REQUIRED_FILES <<<"$tag_files"
+  [ -z "$tag_scripts" ] || read -r -a REQUIRED_SCRIPTS <<<"$tag_scripts"
+fi
 PIN_HINT=""
 [ -z "$VERSION_REQ" ] || PIN_HINT=" Release v${VERSION_REQ} predates this installer's file layout; --version needs 1.2.0 or newer. For an older tag: git checkout v${VERSION_REQ} && ./install.sh"
 for f in "${REQUIRED_FILES[@]}"; do
@@ -296,7 +305,7 @@ done
 for s in "${REQUIRED_SCRIPTS[@]}"; do
   cp "$SRC_DIR/scripts/$s" "$STAGE/scripts/"
 done
-chmod +x "$STAGE/scripts/"*.py 2>/dev/null || true
+chmod +x "$STAGE/scripts/"*.py "$STAGE/scripts/"*.sh 2>/dev/null || true
 
 mkdir -p "$TARGET_ROOT"
 rm -rf "$TARGET"
@@ -323,4 +332,5 @@ fi
 echo ""
 echo "Run the scripts yourself with:"
 echo "  python3 ${TARGET}/scripts/audit_dockerfile.py Dockerfile"
+[ ! -f "${TARGET}/scripts/audit_compose.py" ] || echo "  python3 ${TARGET}/scripts/audit_compose.py  # volumes that pile up or go stale"
 echo "  python3 ${TARGET}/scripts/cache_report.py   # why is the build cache big?"

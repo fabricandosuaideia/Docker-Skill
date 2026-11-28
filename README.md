@@ -28,6 +28,8 @@ it was checked — see `SKILL.md`'s "Explicitly unverified" table for what
 | `dev-speed.md` | Build speed: layer ordering, BuildKit cache mounts (and the two ways to silently defeat them), `.dockerignore` hygiene beyond the obvious, pinning upstream refs correctly, multi-stage `COPY` placement, shared-context `.dockerignore` (per-Dockerfile and allowlist forms), GC sizing and how to verify it took effect, right-sized package installs, `ninja` for native/CUDA extension builds. |
 | `production-hardening.md` | Shipping: non-root users (and the GPU-specific gotchas under them), multi-stage builds, CUDA base-image tiers, secrets (`--mount=type=secret`, never `ARG`/`ENV`), digest pinning, vulnerability scanning, SBOM/provenance, `HEALTHCHECK`, image size, GPU exposure (CDI vs. the legacy runtime), read-only rootfs, lockfiles, multi-platform builds. |
 | `scripts/audit_dockerfile.py` | A mechanical, dependency-free pass over one or more Dockerfiles for the checklist's grep-able subset: contradictory cache-mount flags, fragile shallow-clone pins, secret-shaped `ARG`/`ENV` names, floating/undigested tags, missing `USER`/`HEALTHCHECK`, and two instruction-order checks (an install behind a source `COPY`, in the same stage or a parent stage). Advisory, not a substitute for Trivy/Grype/Docker Scout. |
+| `scripts/audit_compose.py` | Read-only audit of a rendered Compose project for volumes that pile up or go stale: anonymous volumes, an image `VOLUME` nothing mounts (postgres, redis, ...), a dependency directory hidden by a bind mount, a named dependency volume nothing reinstalls, a watch path under a bind mount. |
+| `scripts/deps-guard.sh` | A template copied into your project as the dev stage's `ENTRYPOINT`. It reinstalls dependencies when the lockfile changes, at start and optionally while the container runs, so a dev stack keeps matching its lockfile with nobody running a command. Per-ecosystem settings (Node, PHP, Python, Ruby, Elixir, and why Go/Rust/JVM/.NET need nothing) are in `scaffolding-from-zero.md`. |
 | `scripts/cache_report.py` | Read-only report on *why* the BuildKit cache is big: groups `docker buildx du` records by the instruction that created them and ranks them by bytes, flagging whole-tree `COPY` layers that carry more than source and install layers recreated under many parent chains. |
 
 GPU/ML (CUDA, PyTorch) images get their own callouts throughout — this
@@ -118,6 +120,7 @@ to invoke by hand. To run the scripts yourself:
 
 ```sh
 python3 ~/.claude/skills/docker-image-playbook/scripts/audit_dockerfile.py Dockerfile
+python3 ~/.claude/skills/docker-image-playbook/scripts/audit_compose.py  # volumes that pile up or go stale
 python3 ~/.claude/skills/docker-image-playbook/scripts/cache_report.py   # why is the build cache big?
 ```
 

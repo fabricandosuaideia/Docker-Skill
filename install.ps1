@@ -71,7 +71,7 @@ if ($ReqVersion -and $ReqVersion -notmatch '^\d+\.\d+\.\d+$') {
 # The skill is these files and nothing else. Used to validate a download (or
 # a local clone) before anything on disk is touched.
 $RequiredFiles = @("dev-speed.md", "production-hardening.md", "scaffolding-from-zero.md")
-$RequiredScripts = @("audit_dockerfile.py", "cache_report.py")
+$RequiredScripts = @("audit_compose.py", "audit_dockerfile.py", "cache_report.py", "deps-guard.sh")
 
 function Write-Status  { param($m) Write-Host "-> $m" }
 function Write-Ok      { param($m) Write-Host "OK $m" -ForegroundColor Green }
@@ -219,6 +219,20 @@ try {
   # install a skill whose own navigation table links to missing files --
   # silent capability loss.
   if (-not (Test-Path (Join-Path $SrcDir "SKILL.md"))) { Write-Fail "Source has no SKILL.md -- aborting."; exit 1 }
+  # A pinned release is installed with *its own* file list, read from the
+  # install.ps1 inside that tag. The lists above describe this checkout; an
+  # older tag predates newer files and would otherwise be refused for lacking them.
+  $tagInstaller = Join-Path $SrcDir "install.ps1"
+  if ($ReqVersion -and (Test-Path -LiteralPath $tagInstaller)) {
+    $tagText = Get-Content -LiteralPath $tagInstaller -Raw
+    foreach ($listName in @('RequiredFiles', 'RequiredScripts')) {
+      $m = [regex]::Match($tagText, '(?m)^\$' + $listName + '\s*=\s*@\(([^)]*)\)')
+      if ($m.Success) {
+        $names = @([regex]::Matches($m.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        if ($names.Count -gt 0) { Set-Variable -Name $listName -Value $names -Scope Script }
+      }
+    }
+  }
   $pinHint = ""
   if ($ReqVersion) { $pinHint = " Release v$ReqVersion predates this installer's file layout; -Version needs 1.2.0 or newer. For an older tag: git checkout v$ReqVersion; .\install.ps1" }
   foreach ($f in $RequiredFiles) {
@@ -285,6 +299,7 @@ try {
   Write-Host ""
   Write-Host "Run the scripts yourself with:"
   Write-Host "  python3 $Dest\scripts\audit_dockerfile.py Dockerfile"
+  if (Test-Path (Join-Path $Dest "scripts\audit_compose.py")) { Write-Host "  python3 $Dest\scripts\audit_compose.py  # volumes that pile up or go stale" }
   Write-Host "  python3 $Dest\scripts\cache_report.py   # why is the build cache big?"
 }
 finally {

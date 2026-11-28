@@ -39,6 +39,14 @@ place. Run it after any edit to `SKILL.md`, a reference file, a script or an ins
 - Every shipped file is named in `README.md`, `README.pt-BR.md` and the map in `SKILL.md`.
 - The links in `SKILL.md` resolve, and the scripts and installers parse.
 
+### The end-to-end volume test
+
+`tools/test-volumes.sh` needs Docker and network access. It runs `deps-guard.sh`, `audit_compose.py`
+and the `VOLUME` check against real containers, inside a throwaway Docker-in-Docker daemon on
+tmpfs, so it leaves nothing on the host. Run it after any change to those scripts or to
+"Dependency directories in dev" in `scaffolding-from-zero.md`. Its exit status is the number of
+failed checks.
+
 ### Adding a file to the installed skill
 
 A new reference `.md` in the root, or a new file in `scripts/`, has to be added in four places, and

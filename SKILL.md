@@ -4,7 +4,7 @@ description: Cut Docker/BuildKit build time and harden images for production. Us
 license: MIT
 metadata:
   author: Fabricando Sua Ideia - github.com/fabricandosuaideia
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # Docker / BuildKit Image Playbook
@@ -29,6 +29,8 @@ keep this file honest" at the bottom.
 | [`dev-speed.md`](dev-speed.md) | Actually rewriting a Dockerfile for build speed (Phases 1–7: layer order, cache mounts, `.dockerignore`, pinning refs, GC config, package sizing, `ninja`) |
 | [`production-hardening.md`](production-hardening.md) | Shipping a container — non-root, secrets, multi-stage, CUDA base tiers, scanning, SBOM, `HEALTHCHECK`, size, GPU exposure (CDI), read-only rootfs, lockfiles |
 | [`scripts/audit_dockerfile.py`](scripts/audit_dockerfile.py) | Run it first on any Dockerfile: `python3 ${CLAUDE_SKILL_DIR}/scripts/audit_dockerfile.py <Dockerfile...>` — a mechanical pass over the checklist's grep-able subset (contradictory flags, fragile pins, missing `USER`/`HEALTHCHECK`, secret-shaped `ARG`/`ENV` names, floating tags, and two instruction-order checks: an install behind a source `COPY` in the same stage, or in a stage built `FROM` one that already copied the source). Advisory, not a substitute for Trivy/Grype/Docker Scout — see "Vulnerability scanning" in `production-hardening.md`. |
+| [`scripts/audit_compose.py`](scripts/audit_compose.py) | Any compose file with volumes or a bind mount: `python3 ${CLAUDE_SKILL_DIR}/scripts/audit_compose.py [-f compose.yaml -f compose.override.yml]` renders the project and flags volumes that pile up (anonymous volumes, an image `VOLUME` nothing mounts) or go stale (a dependency directory hidden by the bind mount, a named dependency volume with no guard). Read-only. See "Dependency directories in dev" in `scaffolding-from-zero.md`. |
+| [`scripts/deps-guard.sh`](scripts/deps-guard.sh) | A template copied *into the project* as the dev stage's `ENTRYPOINT`: it reinstalls dependencies when the lockfile changes, at start and (with `DEPS_WATCH`) while running, so a named dependency volume never goes stale and nobody has to remember a command. Per-ecosystem settings: `scaffolding-from-zero.md`, "Dependency directories in dev". |
 | [`scripts/cache_report.py`](scripts/cache_report.py) | The build cache is huge or the disk is filling and you need to know *why*: `python3 ${CLAUDE_SKILL_DIR}/scripts/cache_report.py` groups `docker buildx du` records by the instruction that made them and ranks them by bytes. Read-only; prunes nothing. See `dev-speed.md` Phase 5. |
 
 ## Phase 0 — Measure before you optimize
@@ -96,6 +98,10 @@ Run `scripts/audit_dockerfile.py` first — it catches everything below marked
 - [ ] `read_only: true` attempted, write paths enumerated empirically, JIT/model caches on a named volume
 - [ ] Lockfile with hash/lock enforcement (`uv sync --locked`, `pip --require-hashes`, `npm ci`), same installer in CI and Dockerfile
 - [ ] Multi-platform explicitly decided, not defaulted (usually skip for a GPU image)
+
+**Volumes** (detail: `scaffolding-from-zero.md`, "Dependency directories in dev"):
+- [ ] No anonymous volume anywhere, including one created by an image's `VOLUME` (postgres, redis, ...) that nothing mounts; no `VOLUME` in your own Dockerfiles (script: `volume-instruction`; `audit_compose.py`)
+- [ ] Dev dependencies: moved outside the bind mount when the ecosystem allows it (Python, Ruby, Elixir), otherwise a *named* volume guarded by `deps-guard.sh` (Node, PHP), or no bind mount at all (Compose Watch). Every `run` is `run --rm`
 
 ## Phase -1 — Scaffolding from zero: infer, verify, ask sparingly
 
@@ -225,7 +231,12 @@ condition baked in" is the wrong shape, and why the base file must always be the
       and production simply never pass) flips `build.target: dev`, adds the bind
       mount or a `develop.watch` block (Compose 2.22+; don't use both a `watch` rule
       and a bind mount on the same path — the mount shadows the synced files, a
-      documented failure), and publishes the port.
+      documented failure), and publishes the port. A dependency directory under
+      that bind mount gets a **named** volume plus `scripts/deps-guard.sh`, never
+      an anonymous volume. An anonymous one leaks a volume per `down` + `up` and
+      goes stale on a lockfile change. Where the ecosystem allows it, move the
+      directory out of the tree instead (`scaffolding-from-zero.md`, "Dependency
+      directories in dev").
 - [ ] Never `profiles: [prod]` / `profiles: [dev]` directly — `profiles` controls
       whether a service exists at all, not its *shape*; that's what `build.target` and
       the override file are for.
@@ -374,6 +385,9 @@ run these has no reason to ask the user to eyeball the result.
       `prod` stage contained a hardcoded secret and a shell-form `CMD` reported *zero*
       warnings. Checking the dev stage proves nothing about prod. Enumerate stages
       first with `docker build --call=targets .`.
+- [ ] `python3 ${CLAUDE_SKILL_DIR}/scripts/audit_compose.py -f <base> [-f <overlay>]`
+      per overlay combination: no anonymous or uncovered image volume, no
+      shadowed or unguarded dependency directory.
 - [ ] `docker compose config -q` per overlay combination that will actually be used
       (base, dev, prod) — and read the *merged* prod output specifically for a
       surviving `volumes:`/`ports:`/`target:` line, since list-concatenation (Step 2)

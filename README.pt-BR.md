@@ -29,6 +29,8 @@ veja a tabela "Explicitly unverified" em `SKILL.md` para o que ainda não está
 | `dev-speed.md` | Velocidade de build: ordem de camadas, cache mounts do BuildKit (e as duas formas de anulá-los sem perceber), higiene de `.dockerignore` além do óbvio, como pinar referências upstream corretamente, posição do `COPY` em multi-stage, `.dockerignore` com contexto compartilhado (por-Dockerfile e allowlist), tamanho do GC e como verificar que ele foi aplicado, instalação de pacotes no tamanho certo, `ninja` para builds de extensão nativa/CUDA. |
 | `production-hardening.md` | Produção: usuário non-root (e as pegadinhas específicas de GPU sob ele), multi-stage builds, camadas de imagem CUDA, secrets (`--mount=type=secret`, nunca `ARG`/`ENV`), pin por digest, scanning de vulnerabilidade, SBOM/provenance, `HEALTHCHECK`, tamanho de imagem, exposição de GPU (CDI vs. runtime legado), filesystem read-only, lockfiles, builds multi-plataforma. |
 | `scripts/audit_dockerfile.py` | Uma auditoria mecânica, sem dependências, sobre um ou mais Dockerfiles — pega a fatia realmente grep-ável do checklist: flags de cache contraditórias, pins de clone raso frágeis, nomes de `ARG`/`ENV` com cara de secret, tags flutuantes/sem digest, `USER`/`HEALTHCHECK` ausentes, e duas checagens de ordem de instruções (um install atrás de um `COPY` do código, no mesmo estágio ou num estágio-pai). É consultivo, não substitui Trivy/Grype/Docker Scout. |
+| `scripts/audit_compose.py` | Auditoria somente-leitura do projeto Compose renderizado, atrás de volumes que se acumulam ou ficam desatualizados: volumes anônimos, um `VOLUME` de imagem que nada monta (postgres, redis, ...), um diretório de dependências escondido por um bind mount, um volume nomeado de dependências que nada reinstala, um caminho de watch dentro de um bind mount. |
+| `scripts/deps-guard.sh` | Um modelo copiado para o seu projeto como `ENTRYPOINT` do estágio de dev. Reinstala as dependências quando o lockfile muda, na subida e, opcionalmente, com o container rodando, para que o ambiente de dev continue batendo com o lockfile sem ninguém rodar comando. A configuração por ecossistema (Node, PHP, Python, Ruby, Elixir, e por que Go/Rust/JVM/.NET não precisam de nada) está em `scaffolding-from-zero.md`. |
 | `scripts/cache_report.py` | Relatório somente-leitura de *por que* o cache do BuildKit está grande: agrupa os registros de `docker buildx du` pela instrução que os criou e ordena por bytes, sinalizando camadas `COPY` de árvore inteira que carregam mais que código-fonte e camadas de install recriadas sob muitas cadeias de pais. |
 
 Imagens de GPU/ML (CUDA, PyTorch) têm ressalvas próprias espalhadas pelo
@@ -121,6 +123,7 @@ nada para invocar manualmente. Para rodar os scripts você mesmo:
 
 ```sh
 python3 ~/.claude/skills/docker-image-playbook/scripts/audit_dockerfile.py Dockerfile
+python3 ~/.claude/skills/docker-image-playbook/scripts/audit_compose.py  # volumes que se acumulam ou ficam velhos
 python3 ~/.claude/skills/docker-image-playbook/scripts/cache_report.py   # por que o cache de build está grande?
 ```
 

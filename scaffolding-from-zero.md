@@ -209,10 +209,10 @@ YAML anchors silently ignore `!override`/`!reset` entirely
 (docker/compose#12162), so a rendered file can't always be reused as a
 source. Duplicate keys within one file are silently overwritten with no
 warning (docker/compose#5267). An anonymous volume for `node_modules`
-(`volumes: ["./:/app", "/app/node_modules"]`) is correct in dev but persists
-stale dependencies across a lockfile change until `docker compose down -v`
-— and if it ever reaches the production render, it shadows the image's own
-`node_modules` with an empty volume.
+(`volumes: ["./:/app", "/app/node_modules"]`) leaks one volume per `down` +
+`up` and keeps stale dependencies (see "Dependency directories in dev" below
+for the named-volume + guard replacement). If any dependency volume reaches the
+production render, it shadows the image's own `node_modules`.
 
 **Verification is the only source of truth — render, don't assert:**
 ```bash
@@ -260,9 +260,10 @@ back to `sync+restart`).
    container's, so native modules compiled for the host libc/arch (bcrypt,
    sharp, esbuild, better-sqlite3, psycopg2) fail at require time. With
    watch, forgetting `ignore: [node_modules/]` pushes those same host
-   modules **into** the container. Bind-mount fix: an anonymous/named
-   volume at `/app/node_modules`. Watch fix: an ignore rule. Same trap for
-   `.venv`, `vendor/`, `target/`, `__pycache__`, `.next`.
+   modules **into** the container. Bind-mount fix: a **named** volume at
+   `/app/node_modules` plus `scripts/deps-guard.sh`, never an anonymous one
+   (it leaks; see "Dependency directories in dev"). Watch fix: an ignore
+   rule. Same trap for `.venv`, `vendor/`, `target/`, `__pycache__`, `.next`.
 3. **No initial sync** (Compose < 2.29.2): watch propagated only
    post-startup events, so a container started from a stale image kept
    stale code (docker/compose#11102). Symptom: "the edit I made before
@@ -308,6 +309,181 @@ Per-attribute: `sync`/`rebuild` → 2.22.0; `sync+restart` → 2.23.0; `--prune`
 flag → 2.29.0; `initial_sync` → 2.29.2; `restart` and `sync+exec` actions →
 2.32.0. `[uncertain]`: exact minimum Compose version for the `include:`
 attribute inside `develop:` (the allowlist counterpart of `ignore:`).
+
+## Dependency directories in dev — no anonymous volumes, no stale installs
+
+**The constraint this section serves:** a stack this skill scaffolds is usually
+set up once and then left alone. So it has to stay correct with nobody
+maintaining it. Disk use must not grow with every `docker compose up`, and a
+dependency change (`git pull`, a manifest edit, a teammate's commit) has to show
+up in the container without anyone knowing they need to run a command.
+
+**Why the usual fix leaks.** The common answer to "the bind mount hides
+`node_modules`" is an anonymous volume, `volumes: ["./:/app", "/app/node_modules"]`.
+Docker never reuses an anonymous volume on a later `up`, and `docker compose down`
+does not remove it (docs.docker.com/reference/cli/docker/compose/down/). Every
+`down` + `up` cycle leaves one orphan behind. This was measured with
+`tools/test-volumes.sh`: 3 cycles left 3 orphaned volumes. One real dev host had
+collected 3,307 such volumes (~289 GB) before anyone looked. Those orphans also
+keep old dependencies alive, because a recreated container (`up` after a config
+change) inherits the previous container's anonymous volumes.
+
+**A named volume alone fixes the leak and leaves the staleness.** Docker copies
+the image's content into a named volume only once, while the volume is still
+empty. After that, a rebuilt image with new dependencies is hidden behind the
+old ones. So never use an anonymous volume for dependencies, and never use a
+named one without something that reinstalls when the lockfile changes.
+
+### The decision, per ecosystem
+
+Sort by **where the runtime needs the installed dependencies to be**:
+
+1. **The toolchain resolves dependencies on every build or run** (Go, Rust,
+   Maven/Gradle, .NET, Deno): there is nothing to guard. The download cache
+   lives outside the project. Give it a *named* volume only if re-downloading
+   is slow. A named volume is reused, so it does not accumulate.
+2. **The install directory can be moved with an env var** (Python, Ruby,
+   Elixir): move it **outside** the bind-mounted tree. Then the bind mount
+   hides nothing and **no volume is needed at all**. The guard below re-syncs
+   on start, writing into the container's own layer, which `down` removes.
+3. **The runtime needs dependencies inside the project** (Node's
+   `node_modules`, PHP's `vendor/`): use a **named** volume at that path plus
+   the guard below.
+
+Or skip the bind mount entirely and use **Compose Watch** (`sync` on source,
+`rebuild` on every lockfile; see the previous section). Dependencies then stay
+in the image, and a lockfile change rebuilds it. That needs no volume and no
+guard, and it is the right shape for a **monorepo**, where every workspace
+package has its own `node_modules` and each would need its own volume. Its one
+dependency on the user: watch runs only under `docker compose watch` or
+`up --watch`, never under a plain `up`.
+
+| Ecosystem | Where deps live in dev | `DEPS_LOCKFILES` | `DEPS_INSTALL` (must also *remove* deps that left the lockfile) | Status |
+|---|---|---|---|---|
+| npm | named volume at `<app>/node_modules` | `package.json package-lock.json` | `npm ci` (wipes and reinstalls, so removals happen) | **tested** |
+| pnpm | named volume at `<app>/node_modules` | `package.json pnpm-lock.yaml` | `pnpm install --frozen-lockfile` | not run here |
+| Yarn 1 / Berry `nodeLinker: node-modules` | named volume at `<app>/node_modules` | `package.json yarn.lock` | `yarn install --frozen-lockfile` / `yarn install --immutable` | not run here |
+| Yarn Berry PnP | inside the tree (`.pnp.cjs`, `.yarn/`); there is no directory to put a volume on | — | — | unverified: prefer Watch |
+| Bun | named volume at `<app>/node_modules` | `package.json bun.lock` | `bun install --frozen-lockfile` | not run here |
+| PHP Composer | named volume at `<app>/vendor` (frameworks hard-code `__DIR__.'/../vendor/autoload.php'`) | `composer.json composer.lock` | `composer install --no-interaction` (removes packages missing from the lock) | not run here |
+| Python, uv | `UV_PROJECT_ENVIRONMENT=/opt/venv`, `/opt/venv/bin` on `PATH`; **no volume** | `pyproject.toml uv.lock` | `uv sync --locked --no-install-project` (uninstalls removed packages, as seen in the test) | **tested** |
+| Python, pip | `python -m venv /opt/venv`, on `PATH`; no volume | `requirements.txt` | `uv pip sync requirements.txt` or `pip-sync`. **Not** `pip install -r`: it never uninstalls, so a removed dependency stays importable and the container no longer matches the file | not run here |
+| Python, Poetry | `POETRY_VIRTUALENVS_CREATE=false` into an `/opt/venv` that is active via `PATH`/`VIRTUAL_ENV` | `pyproject.toml poetry.lock` | `poetry sync --no-root` (2.x) / `poetry install --sync --no-root` (1.x) | not run here |
+| Ruby Bundler | the official `ruby` image already installs gems under `/usr/local/bundle`, outside `/app`; no volume | `Gemfile Gemfile.lock` | `bundle install` with `BUNDLE_FROZEN=true` (removed gems stay on disk, but `Bundler.setup` loads only the lock) | not run here |
+| Elixir Mix | `MIX_DEPS_PATH`, `MIX_BUILD_PATH` outside the tree; no volume | `mix.exs mix.lock` | `mix deps.get` | not run here |
+| Go | `GOMODCACHE` (`/go/pkg/mod` on `golang`), outside the tree | — | none: `go build`/`go run` fetch what `go.sum` lists | documented |
+| Rust | `CARGO_HOME` outside the tree; also set `CARGO_TARGET_DIR=/opt/target`, or the Linux build output lands in the host's `target/` | — | none: `cargo build` follows `Cargo.lock` | documented |
+| Maven / Gradle / .NET / Deno | `~/.m2`, `~/.gradle`, `~/.nuget/packages`, `DENO_DIR`, all outside the tree | — | none: every build restores | documented. .NET still writes `obj/`/`bin/` into the tree; don't also build from the host on the same checkout |
+
+### The guard: `scripts/deps-guard.sh`
+
+Copy it into the project (e.g. `docker/deps-guard.sh`) and make it the
+`ENTRYPOINT` of the **dev** stage only. Production stages bake their
+dependencies at build time and never run it. On every start it hashes the
+lockfiles, the install command and a toolchain fingerprint (runtime version plus
+CPU arch, since native modules depend on both). It compares that hash with a
+stamp kept inside `DEPS_DIR`, runs `DEPS_INSTALL` only when they differ, writes
+the stamp only after the install succeeds, and then `exec`s the real command.
+An unchanged lockfile costs well under a second.
+
+```dockerfile
+FROM node:22-alpine AS deps
+WORKDIR /app
+COPY --chmod=0755 docker/deps-guard.sh /usr/local/bin/deps-guard.sh
+ENV DEPS_DIR=/app/node_modules \
+    DEPS_LOCKFILES="package.json package-lock.json" \
+    DEPS_INSTALL="npm ci --no-audit --no-fund" \
+    DEPS_FINGERPRINT="node --version"
+COPY package.json package-lock.json ./
+# Install through the guard so the image carries a matching stamp and the
+# first container start doesn't redo what the build just did.
+RUN --mount=type=cache,target=/root/.npm deps-guard.sh true
+
+FROM deps AS dev
+ENTRYPOINT ["deps-guard.sh"]
+CMD ["npm", "run", "dev"]
+```
+
+```yaml
+# compose.override.yml (dev only; the base file stays the production shape)
+services:
+  app:
+    build: {target: dev}
+    init: true                  # needed by DEPS_WATCH (see below)
+    restart: unless-stopped     # needed by DEPS_WATCH
+    environment: {DEPS_WATCH: "5"}
+    volumes:
+      - ./:/app
+      - node_modules:/app/node_modules   # named, never "- /app/node_modules"
+volumes:
+  node_modules: {}
+```
+
+For category 2, the Python/uv form is the same with `ENV
+UV_PROJECT_ENVIRONMENT=/opt/venv PATH=/opt/venv/bin:$PATH DEPS_DIR=/opt/venv`,
+`DEPS_LOCKFILES="pyproject.toml uv.lock"`, `DEPS_INSTALL="uv sync --locked
+--no-install-project"`, `DEPS_FINGERPRINT="python -VV"`, and no `volumes:` entry
+except the bind mount.
+
+- **`DEPS_WATCH=<seconds>` closes the last gap.** Without it, a lockfile that
+  changes under a *running* container (a `git pull` on the bind-mounted tree)
+  only takes effect at the next start, and a plain `docker compose up` does not
+  restart a running container. With it, a background check notices the change
+  and stops the app. `restart: unless-stopped` brings the container back, and
+  the guard installs. In the test, a lockfile changed under a running two-service
+  stack was picked up with no command typed. `init: true` is required: without
+  an init process the app is PID 1, which ignores signals it has no handler for
+  and cannot be killed from inside its own container.
+- **Two services on one dependency volume** (web + worker from one image) are
+  serialized by `flock`, which ships with util-linux on Debian/Ubuntu images and
+  with BusyBox on Alpine. The test shows exactly one install for two services.
+  If an image has no `flock`, give each service its own volume.
+- A failed install writes no stamp, so the next start retries instead of
+  running with half-installed dependencies. The guard creates no directory
+  before installing: some installers refuse an empty target (`uv`: "not a valid
+  Python environment"). That bug was caught by the test.
+- Keep the copied script's line endings LF (`*.sh text eol=lf` in the
+  project's `.gitattributes`). A CRLF checkout on Windows fails at start with
+  `/bin/sh^M: not found`.
+- With a non-root dev `USER`, `chown` `DEPS_DIR` in the image. A new named
+  volume copies the image's ownership, and the guard installs as the container
+  user.
+
+### The other ways volumes pile up
+
+Measured on Engine 29.10 / Compose 5.8 in `tools/test-volumes.sh` and the runs
+behind it, unless marked:
+
+- **`VOLUME` in an image** (postgres, mariadb, redis and mongo all declare one)
+  creates an anonymous volume for every container that mounts nothing at that
+  path, and the compose file shows nothing. Always mount a named volume at the
+  path `docker image inspect --format '{{json .Config.Volumes}}' <img>` reports.
+  Don't write `VOLUME` in your own Dockerfiles; declare the volume in compose.
+- **`docker compose run` without `--rm`** leaves the container and its anonymous
+  volumes, and in the test that volume survived even `down -v`. `run --rm` and
+  `docker run --rm` remove them. Generated docs and Makefiles always say `--rm`.
+- **`up -V` / `--renew-anon-volumes`** orphans the previous anonymous volumes
+  on purpose.
+- **Teardown without losing data:** `docker compose rm -fsv` stops and removes
+  the containers together with *their anonymous* volumes and leaves named ones.
+  `down -v` also deletes **named** volumes, which means the database. Use it in
+  CI, never as a dev habit. `docker volume prune` removes only anonymous volumes
+  by default since Engine 23 (`-a` for named ones): documented, not re-run
+  here.
+
+### Verify the layout
+
+`python3 ${CLAUDE_SKILL_DIR}/scripts/audit_compose.py [-f compose.yaml -f
+compose.override.yml]` renders the project (`docker compose config`) and
+inspects the images present locally. It flags `anon-volume`,
+`image-volume-uncovered`, `deps-shadowed` (a bind mount hides `node_modules` or
+`vendor` and nothing mounts there; it checks the runtime, so a Laravel tree's
+PHP service is not asked for `node_modules`), `deps-volume-unguarded` (a named
+dependency volume with no guard), `venv-in-bind-mount` and `watch-overlap`. Run
+it on every overlay combination that gets used. Before shipping a change to this
+guidance, maintainers run `tools/test-volumes.sh`. It runs all of the above
+against real containers inside a throwaway Docker-in-Docker on tmpfs, so it
+leaves nothing on the host daemon.
 
 ## Structure: multi-stage, `--target`, and when compose exists at all
 
@@ -849,3 +1025,6 @@ already in `SKILL.md`'s table:
 | Exact 2026-major artifact paths for Angular, Astro, Nuxt, SvelteKit | These move between majors; verify by running the build rather than trusting the framework table |
 | Whether `--target` drift (a renamed stage an old CI job still references) fails loudly or silently falls back | Most tooling errors rather than silently falling back, but not exhaustively verified across every CI action |
 | `docker compose build --check` exact minimum Compose version | Verified working on v5.5.0; earlier floor not confirmed — feature-detect rather than assume |
+| `deps-guard.sh` with pnpm, Yarn, Bun, Composer, pip/`uv pip sync`, Poetry, Bundler, Mix | Only npm and uv were run end to end (`tools/test-volumes.sh`, 2026-11-28). The other install commands are each tool's documented frozen form; check that the command also *removes* a dependency dropped from the lockfile before relying on it |
+| pnpm with its store on a different filesystem than a `node_modules` volume | Expected to fall back from hard links to copying (slower, still correct); not measured |
+| Yarn Berry PnP behind a bind mount | No dependency directory to put a volume on; behavior not tested, so Watch is the recommendation |
