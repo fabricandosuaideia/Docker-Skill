@@ -196,6 +196,14 @@ for id in "db (image-volume-uncovered)" "web (deps-shadowed)" "web (watch-overla
 done
 check "no node_modules finding on the PHP service (runtime-aware)" '! grep -q "php (deps-shadowed).*node_modules" out.txt'
 
+mkdir -p "$W/pip" && cd "$W/pip"
+echo 'flask==3.0.0' > requirements.txt; touch pyproject.toml
+printf 'name: pip\nservices:\n  api: {image: "python:3.12-slim", command: python app.py, volumes: ["./:/app"]}\n' > compose.yaml
+python3 /repo/scripts/audit_compose.py >out.txt
+check "no venv finding for a system-pip project (no uv.lock, no .venv)" '! grep -q venv-in-bind-mount out.txt'
+mkdir .venv; python3 /repo/scripts/audit_compose.py >out.txt
+check "venv finding once a .venv exists in the tree" 'grep -q venv-in-bind-mount out.txt'
+
 echo "== E. audit_dockerfile flags VOLUME"
 printf 'FROM alpine:3.22\nVOLUME /data\n' > "$W/Dockerfile"
 python3 /repo/scripts/audit_dockerfile.py "$W/Dockerfile" >out.txt

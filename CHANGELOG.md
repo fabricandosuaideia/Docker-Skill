@@ -11,6 +11,14 @@ Versions 1.0.0 to 1.2.0 were tagged after the fact, on the commit that declared 
 
 ---
 
+## 1.4.1 — 2026-11-28
+
+### Fixed
+- `audit_compose.py`: `venv-in-bind-mount` no longer fires on a Python project that installs into
+  the image's system Python with `pip` (no venv is ever created). It now needs evidence that a
+  venv lands in the tree: a `uv.lock`, or a `.venv` that already exists. Found by running the
+  audit on real projects. `tools/test-volumes.sh` covers both sides.
+
 ## 1.4.0 — 2026-11-28
 
 Dev stacks stop filling the disk with orphaned volumes, and stop running stale dependencies.

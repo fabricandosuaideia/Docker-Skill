@@ -26,9 +26,9 @@ Checks:
                            copies the image's content into a named volume
                            only once, when it is empty; after that a rebuilt
                            image is shadowed by the old dependencies.
-  venv-in-bind-mount       (INFO) a Python project is bind-mounted and the
-                           venv would be created inside it, i.e. in the
-                           host's directory.
+  venv-in-bind-mount       (INFO) a Python project is bind-mounted, it uses
+                           uv or already has a .venv, and the venv would be
+                           created inside it, i.e. in the host's directory.
   watch-overlap            a develop.watch path is also under a bind mount;
                            Compose warns once and then does not watch it.
 
@@ -65,7 +65,11 @@ RUNTIME_HINTS = {
     "python": (("PYTHON_VERSION", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"),
                ("python", "uv", "uvicorn", "gunicorn", "fastapi", "flask", "django", "celery")),
 }
-PY_MANIFESTS = ("pyproject.toml", "requirements.txt", "Pipfile", "uv.lock", "poetry.lock")
+# Evidence that a venv lands inside the project: uv creates `.venv` next to
+# uv.lock by default, and an existing `.venv` in the tree means something
+# already put one there. A plain `pip install` into the image's system Python
+# creates no venv, so requirements.txt/pyproject.toml alone are not evidence.
+PY_IN_TREE_VENV = ("uv.lock", ".venv")
 GUARD_ENV = "DEPS_DIR"
 GUARD_NAME = "deps-guard"
 
@@ -192,7 +196,7 @@ def audit(cfg: dict, inspect_images: bool = True) -> list[Finding]:
                             f"{dep_target} has no volume: the host's {depdir} (or its "
                             "absence) hides the container's. Mount a *named* volume there "
                             "and guard it (scripts/deps-guard.sh)."))
-            if any((src / f).is_file() for f in PY_MANIFESTS) and runtime("python", env, entry, ref or "") is not False:
+            if any((src / f).exists() for f in PY_IN_TREE_VENV) and runtime("python", env, entry, ref or "") is not False:
                 venv = env.get("UV_PROJECT_ENVIRONMENT") or env.get("VIRTUAL_ENV") or ""
                 if not venv or under(venv, tgt):
                     findings.append(Finding(name, "INFO", "venv-in-bind-mount",
